@@ -62,8 +62,10 @@ python3 -m medsim drive runs/demo --backend claude --model claude-haiku-5-5
 - **Claude.** Uses `claude -p --model M --tools "" --strict-mcp-config --no-session-persistence
   --output-format json --json-schema S`.
 - **Answers.** The JSON schema lists only the legal option ids, so a schema-valid answer is always legal.
-- **Logging.** Each call's backend, model, exit code and duration are kept in
-  `responses/<key>.meta.json` and copied into `decisions.jsonl`.
+- **Logging.** Each call's backend, model, exit code, duration and reported token usage are kept in
+  `responses/<key>.meta.json` and copied into `decisions.jsonl`. `claude -p` always reports usage;
+  `codex exec` reports it only with `--extra=--json` (JSONL events on stdout; the answer is still read
+  from the `-o` file). `python3 -m medsim usage RUN [RUN ...]` sums calls, failures, time and tokens.
 - **Failures.** If every call in a round fails (CLI missing, not logged in, network), `drive` deletes
   that round's answers and stops. It does not let the run quietly turn into a code-policy run.
 - **Extra flags.** `--extra ARG` (repeatable) passes further flags to the CLI, for example a reasoning-effort

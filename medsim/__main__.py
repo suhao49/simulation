@@ -7,6 +7,7 @@
   python -m medsim narrate RUN YEAR  # write a narration request for one year
   python -m medsim check RUN YEAR    # check a narration against the event log
   python -m medsim report RUN        # decision and outcome summary
+  python -m medsim usage RUN [RUN ...]  # CLI calls, failures, time and reported tokens
   python -m medsim phase1 [--runs 30 --years 60]
 """
 import argparse
@@ -42,6 +43,7 @@ def main(argv=None):
         p = sub.add_parser(c)
         p.add_argument("run")
         p.add_argument("year", type=int)
+    sub.add_parser("usage").add_argument("runs", nargs="+")
     p1 = sub.add_parser("phase1")
     p1.add_argument("--runs", type=int, default=30)
     p1.add_argument("--years", type=int, default=60)
@@ -82,6 +84,9 @@ def main(argv=None):
         print(json.dumps(narrate.check(a.run, a.year), indent=1))
     elif a.cmd == "report":
         print(narrate.report(a.run))
+    elif a.cmd == "usage":
+        from .analysis import usage
+        print(usage(a.runs))
     elif a.cmd == "phase1":
         from .montecarlo import phase1
         print(json.dumps(phase1(a.runs, a.years), indent=1))

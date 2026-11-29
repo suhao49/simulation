@@ -61,6 +61,35 @@ def _extract_claude(stdout: str) -> str:
     return stdout
 
 
+def usage_from_stdout(stdout: str) -> dict | None:
+    """Sum token counts the CLI reported. `claude -p --output-format json` puts `usage` (and
+    `total_cost_usd`) in its envelope; `codex exec --json` prints JSONL events, of which the
+    turn-completion event carries `usage`. Without --json, codex reports none and this returns None."""
+    objs = []
+    try:
+        objs = [json.loads(stdout)]
+    except json.JSONDecodeError:
+        for line in stdout.splitlines():
+            line = line.strip()
+            if line.startswith("{"):
+                try:
+                    objs.append(json.loads(line))
+                except json.JSONDecodeError:
+                    pass
+    tot: dict = {}
+    for o in objs:
+        if not isinstance(o, dict):
+            continue
+        u = o.get("usage")
+        if isinstance(u, dict):
+            for k, v in u.items():
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    tot[k] = tot.get(k, 0) + v
+        if isinstance(o.get("total_cost_usd"), (int, float)):
+            tot["total_cost_usd"] = tot.get("total_cost_usd", 0) + o["total_cost_usd"]
+    return tot or None
+
+
 def call_one(p: dict, backend: str, model: str, timeout: int, extra=()) -> dict:
     req = json.load(open(p["request"]))
     work = tempfile.mkdtemp(prefix="medsim-call-")
@@ -72,7 +101,8 @@ def call_one(p: dict, backend: str, model: str, timeout: int, extra=()) -> dict:
     meta = {"backend": backend, "model": model, "key": req["key"]}
     try:
         proc = subprocess.run(cmd, input=req["prompt"], capture_output=True, text=True, cwd=work, timeout=timeout)
-        meta.update(returncode=proc.returncode, stderr_tail=proc.stderr[-800:])
+        meta.update(returncode=proc.returncode, stderr_tail=proc.stderr[-800:],
+                    usage=usage_from_stdout(proc.stdout))
         if backend == "codex":
             answer = open(out_path).read() if os.path.exists(out_path) else proc.stdout
         else:
