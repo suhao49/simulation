@@ -1,8 +1,9 @@
 """CLI.
 
-  python -m medsim new RUN --seed 7 --start 1380 --months 24 [--agents 3] [--roles lord,reeve,peasant]
+  python -m medsim new RUN --seed 7 --start 1380 --months 24 [--agents 3] [--roles lord,reeve,peasant] [--villages N]
   python -m medsim step RUN          # simulate until the next pending model decision (or the end)
-  python -m medsim drive RUN --backend codex|claude [--model M]   # answer pending decisions via a CLI
+  python -m medsim drive RUN --backend codex|claude [--model M] [--role-model lord=M:EFFORT]
+                                     # answer pending decisions via a CLI (codex lords: gpt-6.2-sol, medium)
   python -m medsim replay RUN        # strict replay from the decision log; no model calls
   python -m medsim narrate RUN YEAR  # write a narration request for one year
   python -m medsim check RUN YEAR    # check a narration against the event log
@@ -30,10 +31,14 @@ def main(argv=None):
     n.add_argument("--roles", default="lord,reeve,peasant")
     n.add_argument("--scenario", default="historical")
     n.add_argument("--lord-info", default="reeve", choices=["reeve", "perfect"])
+    n.add_argument("--villages", type=int, default=None, help="simulate a kingdom of N manors (default: one manor)")
+    n.add_argument("--force", action="store_true", help="overwrite an existing run in this directory")
     d = sub.add_parser("drive")
     d.add_argument("run")
     d.add_argument("--backend", choices=["codex", "claude"], default="codex")
-    d.add_argument("--model", default=None)
+    d.add_argument("--model", default=None, help="model for every role without a --role-model")
+    d.add_argument("--role-model", action="append", default=[], metavar="ROLE=MODEL[:EFFORT]",
+                   help="per-role model and reasoning effort, e.g. lord=gpt-6.2-sol:medium (repeatable)")
     d.add_argument("--parallel", type=int, default=4)
     d.add_argument("--timeout", type=int, default=300)
     d.add_argument("--extra", action="append", default=[], help="extra CLI argument passed through (repeatable)")
@@ -51,11 +56,13 @@ def main(argv=None):
 
     if a.cmd == "new":
         roles = [r for r in a.roles.split(",") if r]
-        cfg = engine.new_run(a.run, a.seed, a.start, a.months, a.agents, roles, a.scenario, lord_info=a.lord_info)
+        cfg = engine.new_run(a.run, a.seed, a.start, a.months, a.agents, roles, a.scenario, lord_info=a.lord_info,
+                             villages=a.villages, force=a.force)
         print(json.dumps(cfg))
     elif a.cmd == "drive":
         from . import bridge
-        bridge.drive(a.run, a.backend, a.model, a.parallel, a.timeout, extra=a.extra)
+        bridge.drive(a.run, a.backend, a.model, a.parallel, a.timeout, extra=a.extra,
+                     role_models=bridge.parse_role_models(a.role_model))
     elif a.cmd == "step":
         eng, st = engine.step(a.run)
         if st["complete"]:
@@ -65,25 +72,26 @@ def main(argv=None):
             for p in st["pending"]:
                 print(f"  {p['role']:8s} {p['request']} -> {p['response']}")
     elif a.cmd == "replay":
-        st0 = json.load(open(os.path.join(a.run, "status.json")))
         cfg = json.load(open(os.path.join(a.run, "config.json")))
-        w = engine.build(cfg)
-        eng = engine.Engine(w, engine.RunSource(a.run, cfg["llm_roles"], strict=True), cfg["k_agents"])
         try:
-            eng.run(w.t + cfg["months"])
+            h, rec = engine.replay(a.run)
         except RuntimeError as e:
             print(f"replay failed: {e} Run produced at code version {cfg.get('code_version', 'unknown')}.")
             sys.exit(1)
-        h = engine.event_hash(w)
-        ok = h == st0.get("event_hash")
-        print(f"replay hash={h} recorded={st0.get('event_hash')} identical={ok}")
-        sys.exit(0 if ok else 1)
+        print(f"replay hash={h} recorded={rec} identical={h == rec}")
+        sys.exit(0 if h == rec else 1)
     elif a.cmd == "narrate":
         print(narrate.write_request(a.run, a.year))
     elif a.cmd == "check":
         print(json.dumps(narrate.check(a.run, a.year), indent=1))
     elif a.cmd == "report":
-        print(narrate.report(a.run))
+        cfg = json.load(open(os.path.join(a.run, "config.json")))
+        if cfg.get("villages") is not None:
+            from . import kingdom
+            k, _ = kingdom.step(a.run)
+            print(kingdom.summary(k))
+        else:
+            print(narrate.report(a.run))
     elif a.cmd == "usage":
         from .analysis import usage
         print(usage(a.runs))

@@ -23,6 +23,33 @@ from concurrent.futures import ThreadPoolExecutor
 from . import engine
 
 DEFAULT_MODELS = {"codex": "gpt-6-luna", "claude": "claude-haiku-5-5"}
+# Per-role defaults that override the backend default: role -> (model, reasoning effort or None).
+DEFAULT_ROLE_MODELS = {"codex": {"lord": ("gpt-6.2-sol", "medium")}, "claude": {}}
+EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def parse_role_models(specs) -> dict:
+    """["lord=gpt-6.2-sol:medium", "peasant=gpt-6-luna"] -> {"lord": ("gpt-6.2-sol", "medium"), ...}"""
+    out = {}
+    for s in specs or ():
+        role, _, rest = s.partition("=")
+        model, _, effort = rest.partition(":")
+        if not role or not model:
+            raise SystemExit(f"bad --role-model {s!r}; expected ROLE=MODEL or ROLE=MODEL:EFFORT")
+        if effort and effort not in EFFORTS:
+            raise SystemExit(f"bad effort {effort!r} in --role-model {s!r}; one of {', '.join(EFFORTS)}")
+        out[role.strip()] = (model.strip(), effort or None)
+    return out
+
+
+def resolve_models(backend: str, model: str | None, role_models: dict | None) -> dict:
+    """Model and effort per role. An explicit --model applies to every role without a --role-model."""
+    roles = ("lord", "reeve", "peasant")
+    res = {r: (model or DEFAULT_MODELS[backend], None) for r in roles}
+    if model is None:
+        res.update(DEFAULT_ROLE_MODELS.get(backend, {}))
+    res.update(role_models or {})
+    return res
 
 
 def schema_for(req: dict) -> dict:
@@ -36,13 +63,16 @@ def schema_for(req: dict) -> dict:
             "properties": {"choice": {"type": "string", "enum": ids}, "intent": {"type": "string"}}}
 
 
-def build_command(backend: str, model: str, schema_path: str, out_path: str, extra=()) -> list[str]:
+def build_command(backend: str, model: str, schema_path: str, out_path: str, extra=(), effort=None) -> list[str]:
     if backend == "codex":
-        return ["codex", "exec", "--model", model, "--sandbox", "read-only", "--skip-git-repo-check",
+        # reasoning effort is a config override; -c takes a TOML value, hence the inner quotes
+        eff = ["-c", f'model_reasoning_effort="{effort}"'] if effort else []
+        return ["codex", "exec", "--model", model, *eff, "--sandbox", "read-only", "--skip-git-repo-check",
                 "--ephemeral", "--output-schema", schema_path, "-o", out_path, *extra, "-"]
     if backend == "claude":
         schema = open(schema_path).read()
-        return ["claude", "-p", "--model", model, "--tools", "", "--strict-mcp-config",
+        eff = ["--effort", effort] if effort else []
+        return ["claude", "-p", "--model", model, *eff, "--tools", "", "--strict-mcp-config",
                 "--no-session-persistence", "--output-format", "json", "--json-schema", schema, *extra]
     raise ValueError(f"unknown backend {backend}")
 
@@ -90,15 +120,17 @@ def usage_from_stdout(stdout: str) -> dict | None:
     return tot or None
 
 
-def call_one(p: dict, backend: str, model: str, timeout: int, extra=()) -> dict:
+def call_one(p: dict, backend: str, model, timeout: int, extra=()) -> dict:
+    """model: a model id, or a dict role -> (model, effort) from resolve_models."""
     req = json.load(open(p["request"]))
+    model, effort = model.get(req["role"], next(iter(model.values()))) if isinstance(model, dict) else (model, None)
     work = tempfile.mkdtemp(prefix="medsim-call-")
     schema_path = os.path.join(work, "schema.json")
     out_path = os.path.join(work, "answer.json")
     json.dump(schema_for(req), open(schema_path, "w"))
-    cmd = build_command(backend, model, schema_path, out_path, extra)
+    cmd = build_command(backend, model, schema_path, out_path, extra, effort)
     t0 = time.time()
-    meta = {"backend": backend, "model": model, "key": req["key"]}
+    meta = {"backend": backend, "model": model, "effort": effort, "key": req["key"]}
     try:
         proc = subprocess.run(cmd, input=req["prompt"], capture_output=True, text=True, cwd=work, timeout=timeout)
         meta.update(returncode=proc.returncode, stderr_tail=proc.stderr[-800:],
@@ -125,8 +157,9 @@ def call_one(p: dict, backend: str, model: str, timeout: int, extra=()) -> dict:
 
 
 def drive(run_dir: str, backend: str, model: str | None = None, parallel: int = 4, timeout: int = 300,
-          max_rounds: int = 1000, extra=(), log=print) -> dict:
-    model = model or DEFAULT_MODELS[backend]
+          max_rounds: int = 1000, extra=(), log=print, role_models: dict | None = None) -> dict:
+    models = resolve_models(backend, model, role_models)
+    log("models: " + ", ".join(f"{r} {m}" + (f" ({e})" if e else "") for r, (m, e) in models.items()))
     for rnd in range(max_rounds):
         _, st = engine.step(run_dir)
         if st["complete"]:
@@ -134,9 +167,10 @@ def drive(run_dir: str, backend: str, model: str | None = None, parallel: int = 
             return st
         pend = st["pending"]
         with ThreadPoolExecutor(max_workers=parallel) as ex:
-            metas = list(ex.map(lambda p: call_one(p, backend, model, timeout, extra), pend))
+            metas = list(ex.map(lambda p: call_one(p, backend, models, timeout, extra), pend))
         bad = [m for m in metas if m.get("returncode") not in (0,)]
-        log(f"{st['paused_at']}: {len(pend)} calls via {backend}/{model}"
+        roles = sorted({p["role"] for p in pend})
+        log(f"{st['paused_at']}: {len(pend)} calls via {backend} ({', '.join(roles)})"
             + (f", {len(bad)} failed: {bad[0].get('error') or bad[0].get('stderr_tail', '')[-200:]}" if bad else ""))
         if bad and len(bad) == len(metas):
             # every call failed (CLI missing, not logged in, network): do not let the run silently

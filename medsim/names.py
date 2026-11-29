@@ -19,3 +19,10 @@ SURNAMES = [
 
 MANOR_NAME = "Wynmere"
 LORD_NAME = "Sir Ralph Daunsey"
+
+# Further manors of the kingdom (index 0 is the original village). Invented names.
+MANOR_NAMES = [MANOR_NAME, "Ashcote", "Brinkley", "Coldharbour", "Hethe", "Moreton Parva", "Saxby", "Thornholme",
+               "Elmstead", "Fenwick", "Gosford", "Hamble"]
+LORD_NAMES = [LORD_NAME, "Sir Walter Hawtrey", "Sir Hugh Kerdeston", "Sir Nicholas Overy", "Sir Giles Morvyle",
+              "Sir Robert Fennick", "Sir Henry Ashby", "Sir Simon Lacelle", "Sir Thomas Wendover", "Sir Alan Merston",
+              "Sir Philip Caundel", "Sir Roger Haldene"]

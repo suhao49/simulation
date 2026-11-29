@@ -1,0 +1,15 @@
+{
+ "seed": 23,
+ "start_year": 1376,
+ "months": 120,
+ "k_agents": 16,
+ "llm_roles": [
+  "lord",
+  "reeve",
+  "peasant"
+ ],
+ "scenario": "stress",
+ "fixed_rent": null,
+ "lord_info": "reeve",
+ "code_version": "7319ed1"
+}

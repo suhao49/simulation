@@ -105,7 +105,7 @@ def test_validate_lord_rejects_conflicts():
     assert actions.validate_lord(opts, rent[:2]) is None          # two rent levels
     assert actions.validate_lord(opts, ["L999"]) is None           # unknown id
     assert actions.validate_lord(opts, [rent[0]]) is not None
-    assert actions.validate_lord(opts, [opts[-1]["id"], rent[0]]) is None  # NO_ACTION + other
+    assert [o["id"] for o in actions.validate_lord(opts, [opts[-1]["id"], rent[0]])] == [rent[0]]  # NO_ACTION dropped
 
 
 def test_event_and_grievance_text_is_third_person():
@@ -116,3 +116,20 @@ def test_event_and_grievance_text_is_third_person():
     for h in w.households.values():
         for g in h.grievances:
             assert "you" not in g["text"].lower(), g["text"]
+
+
+def test_replay_detects_changed_options(tmp_path):
+    import pytest
+    run = str(tmp_path / "run")
+    engine.new_run(run, seed=5, start_year=1380, months=3, k_agents=0, llm_roles=["lord"])
+    _, st = engine.step(run)
+    p = st["pending"][0]
+    req = json.load(open(p["request"]))
+    open(p["response"], "w").write(json.dumps({"choices": [req["options"][-1]["id"]], "intent": "t"}))
+    assert engine.step(run)[1]["complete"]
+    log = os.path.join(run, "decisions.jsonl")
+    recs = [json.loads(l) for l in open(log)]
+    recs[0]["options"]["L1"] = "something else"
+    open(log, "w").write("".join(json.dumps(r) + "\n" for r in recs))
+    with pytest.raises(RuntimeError, match="differ from the recorded"):
+        engine.replay(run)

@@ -113,8 +113,9 @@ class RunSource:
 
 # ---- engine -----------------------------------------------------------------
 class Engine:
-    def __init__(self, world: World, source, k_agents: int = 3):
+    def __init__(self, world: World, source, k_agents: int = 3, prefix: str = ""):
         self.w = world
+        self.prefix = prefix  # decision-key prefix, e.g. "v2_" for village 2 of a kingdom
         self.src = source
         self.k = k_agents
         self.snapshots = []
@@ -130,6 +131,11 @@ class Engine:
                 out[it["key"]] = {"choice": it["policy"](), "source": "policy"}
                 continue
             rec = self.src.get(it)
+            if rec is not None and rec.get("options") is not None and \
+                    rec["options"] != {o["id"]: o["text"] for o in it["options"]}:
+                raise RuntimeError(f"replay: the options offered for decision {it['key']} differ from the recorded "
+                                   "ones; the simulation has diverged from the recorded run (code changed since it "
+                                   "was produced?)")
             if rec is None:
                 pending.append(it)
             else:
@@ -172,9 +178,10 @@ class Engine:
     def decision_turn(self):
         w, m = self.w, self.w.manor
         t = w.t
+        pk = self.prefix
         # Round 1: lord decides on the previous period's reeve report.
         lopts = actions.lord_options(w)
-        litem = {"key": f"t{t}_lord", "t": t, "role": "lord", "actor": 0, "options": lopts,
+        litem = {"key": f"{pk}t{t}_lord", "t": t, "role": "lord", "actor": 0, "options": lopts,
                  "prompt": lambda: prompts.lord_prompt(w, lopts),
                  "policy": lambda: policies.lord_policy(w, lopts),
                  "validate": lambda resp: (lambda c: [o["id"] for o in c] if c else None)(
@@ -186,7 +193,7 @@ class Engine:
         items, opt_map = [], {}
         if m.reeve:
             ropts = actions.REEVE_OPTIONS
-            items.append({"key": f"t{t}_reeve", "t": t, "role": "reeve", "actor": m.reeve, "options": ropts,
+            items.append({"key": f"{pk}t{t}_reeve", "t": t, "role": "reeve", "actor": m.reeve, "options": ropts,
                           "prompt": lambda: prompts.reeve_prompt(w, ropts),
                           "policy": lambda: policies.reeve_policy(w, ropts),
                           "validate": lambda resp: resp.get("choice") if resp.get("choice") in ("R1", "R2", "R3") else None})
@@ -194,18 +201,18 @@ class Engine:
             opts = actions.peasant_options(w, h)
             opt_map[h.id] = opts
             ids = {o["id"] for o in opts}
-            items.append({"key": f"t{t}_hh{h.id}", "t": t, "role": "peasant" if h.id in selected else "background",
+            items.append({"key": f"{pk}t{t}_hh{h.id}", "t": t, "role": "peasant" if h.id in selected else "background",
                           "actor": h.id, "options": opts,
                           "prompt": (lambda h=h, opts=opts: prompts.peasant_prompt(w, h, opts)),
                           "policy": (lambda h=h, opts=opts: policies.peasant_policy(w, h, opts)),
                           "validate": (lambda resp, ids=ids: resp.get("choice") if resp.get("choice") in ids else None)})
         res = self._decide(items)
         if m.reeve:
-            rc = res[f"t{t}_reeve"]["choice"]
+            rc = res[f"{pk}t{t}_reeve"]["choice"]
             m.reeve_stance = {"R1": "accurate", "R2": "understate", "R3": "overstate"}[rc]
         choices = {}
         for hid, opts in opt_map.items():
-            cid = res[f"t{t}_hh{hid}"]["choice"]
+            cid = res[f"{pk}t{t}_hh{hid}"]["choice"]
             choices[hid] = next(o for o in opts if o["id"] == cid)
         leaders, joined, abstain = actions.resolve_peasants(w, choices)
         # model-played households that did not choose to rise are not swept up by the cascade
@@ -251,11 +258,25 @@ def event_hash(w: World) -> str:
 
 # ---- run directories -------------------------------------------------------
 def new_run(run_dir, seed, start_year, months, k_agents=3, llm_roles=ROLES, scenario="historical",
-            fixed_rent=None, lord_info="reeve"):
+            fixed_rent=None, lord_info="reeve", villages=None, force=False):
+    """villages=None: one manor (the original model). villages=N: a kingdom of N manors (medsim/kingdom.py)."""
+    if not force and os.path.exists(os.path.join(run_dir, "decisions.jsonl")):
+        raise SystemExit(f"{run_dir} already holds a run (decisions.jsonl); use a new directory or --force")
+    if force:
+        import shutil
+        for sub_ in ("requests", "responses"):
+            shutil.rmtree(os.path.join(run_dir, sub_), ignore_errors=True)
+        for f in ("decisions.jsonl", "status.json"):
+            if os.path.exists(os.path.join(run_dir, f)):
+                os.remove(os.path.join(run_dir, f))
     os.makedirs(run_dir, exist_ok=True)
     cfg = {"seed": seed, "start_year": start_year, "months": months, "k_agents": k_agents,
            "llm_roles": list(llm_roles), "scenario": scenario, "fixed_rent": fixed_rent,
            "lord_info": lord_info, "code_version": _git_head()}
+    if villages is not None:
+        if fixed_rent is not None:
+            raise ValueError("fixed_rent is not supported for a kingdom")
+        cfg["villages"] = villages
     with open(os.path.join(run_dir, "config.json"), "w") as f:
         json.dump(cfg, f, indent=1)
     return cfg
@@ -282,6 +303,9 @@ def build(cfg) -> World:
 
 def step(run_dir, strict=False):
     cfg = json.load(open(os.path.join(run_dir, "config.json")))
+    if cfg.get("villages") is not None:
+        from . import kingdom
+        return kingdom.step(run_dir, strict)
     w = build(cfg)
     src = RunSource(run_dir, cfg["llm_roles"], strict=strict)
     eng = Engine(w, src, cfg["k_agents"])
@@ -298,6 +322,21 @@ def step(run_dir, strict=False):
     with open(os.path.join(run_dir, "status.json"), "w") as f:
         json.dump(status, f, indent=1)
     return eng, status
+
+
+def replay(run_dir):
+    """Strict replay from the decision log (no model calls). Returns (hash, recorded hash)."""
+    st0 = json.load(open(os.path.join(run_dir, "status.json")))
+    cfg = json.load(open(os.path.join(run_dir, "config.json")))
+    if cfg.get("villages") is not None:
+        from . import kingdom
+        k = kingdom.Kingdom(cfg, RunSource(run_dir, cfg["llm_roles"], strict=True))
+        k.run(k.t + cfg["months"])
+        return kingdom.event_hash(k), st0.get("event_hash")
+    w = build(cfg)
+    eng = Engine(w, RunSource(run_dir, cfg["llm_roles"], strict=True), cfg["k_agents"])
+    eng.run(w.t + cfg["months"])
+    return event_hash(w), st0.get("event_hash")
 
 
 def write_db(run_dir, eng):

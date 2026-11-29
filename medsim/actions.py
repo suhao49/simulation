@@ -24,10 +24,10 @@ def peasant_options(w: World, h) -> list[dict]:
     add("WORK", "Work your land and take any paid labour you can find.")
     nbrs = sorted(((int(n), s) for n, s in h.neighbours.items() if int(n) in act), key=lambda x: (-x[1], x[0]))
     if mine < 4:
-        lenders = [(n, s) for n, s in nbrs if s >= 0.3 and w.months_of_food(n) > 4][:3]
+        lenders = [(n, s) for n, s in nbrs if s >= 0.3 and w.months_of_grain(n) > 4][:3]
         for n, s in lenders:
             add("BORROW", f"Ask {w.hh_label(n)} to lend you grain.", n)
-    if mine > 6:
+    if w.months_of_grain(h.id) > 6:
         for n, s in [(n, s) for n, s in nbrs if w.months_of_food(n) < 2][:2]:
             add("LEND", f"Lend grain to {w.hh_label(n)}, who are short.", n)
             add("GIFT", f"Give grain freely to {w.hh_label(n)}, who are short.", n)
@@ -41,7 +41,7 @@ def peasant_options(w: World, h) -> list[dict]:
         nxt = next(m for m in range(t + 1, t + 13) if m % 12 in QUARTER_DAYS)
         add("WITHHOLD_RENT", f"Refuse to pay your rent at {QUARTER_DAYS[nxt % 12]} ({date_str(nxt)}).")
     add("POACH", "Poach game or take wood from the lord's park at night.")
-    for n, s in [(n, s) for n, s in nbrs if w.months_of_food(n) > 3][:2]:
+    for n, s in [(n, s) for n, s in nbrs if w.months_of_grain(n) > 3][:2]:
         add("STEAL", f"Steal grain from the store of {w.hh_label(n)}.", n)
     if h.unrest >= 0.5 or h.hunger > 0.2 or mine < 1:
         add("FLEE", "Abandon your holding and flee the manor with your household to seek work elsewhere.")
@@ -144,6 +144,14 @@ def resolve_peasants(w: World, choices: dict[int, dict]):
                            hh=[hid], gossip=False)
         elif a == "FLEE":
             from .rules import dissolve
+            if m.village is not None:  # kingdom: the household may turn up on another manor
+                m.emigrants.append({
+                    "surname": h.surname, "from_holding": h.holding, "grain": round(h.grain * 0.2, 1),
+                    "coin": round(h.coin, 1), "unrest": h.unrest, "head": h.head,
+                    "persons": [{"id": p.id, "first": p.first, "surname": p.surname, "sex": p.sex, "born": p.born,
+                                 "spouse": p.spouse, "boldness": p.boldness, "piety": p.piety}
+                                for p in w.members(hid)],
+                    "crown_grievances": [g for g in h.grievances if g["target"] == "crown"]})
             for p in w.members(hid):
                 w.remove_person(p)
             h.fled = True
@@ -211,7 +219,7 @@ def lord_options(w: World) -> list[dict]:
     if m.lord_coin >= 120 and m.crown_force_until < w.t:
         add("APPEAL_TO_CROWN", "Pay 120d to secure the sheriff's and the king's justices' support against "
                                "disorder for the coming year.")
-    add("NO_ACTION", "Change nothing this quarter.")
+    add("NO_ACTION", "Take no action at all this quarter (choose this only on its own).")
     return opts
 
 
@@ -226,8 +234,10 @@ def validate_lord(options: list[dict], ids) -> list[dict] | None:
             return None
         groups.add(o["group"])
         chosen.append(o)
-    if len(chosen) > 1 and any(o["action"] == "NO_ACTION" for o in chosen):
-        return None
+    if len(chosen) > 1:
+        # "no action" alongside real actions is read as "nothing beyond these": drop it. Codex lords did
+        # this in 7 of 120 decisions, meaning "leave rents and services unchanged".
+        chosen = [o for o in chosen if o["action"] != "NO_ACTION"]
     return chosen
 
 

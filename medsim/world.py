@@ -110,6 +110,12 @@ class Manor:
     risings: int = 0
     plague_until: int = -1
     plague_rate: float = 0.0
+    # set only when the manor is one village of a kingdom (medsim/kingdom.py); unused otherwise
+    village: Optional[int] = None
+    forced_yield: Optional[float] = None   # this year's yield, drawn by the kingdom (shared weather)
+    forced_price: Optional[float] = None   # regional grain price after the harvest
+    emigrants: list = field(default_factory=list)  # households that fled this month, for the kingdom to place
+    peer_lines: list = field(default_factory=list)  # templated lines on neighbouring manors, for the lord
 
 
 class World:
@@ -161,9 +167,17 @@ class World:
             need += 1.0 if a >= 14 else (0.7 if a >= 5 else 0.4)
         return need
 
-    def months_of_food(self, hid: int) -> float:
+    def months_of_grain(self, hid: int) -> float:
+        """Stored grain only: what a household could lend, give or have stolen."""
         need = self.monthly_need(hid)
         return self.households[hid].grain / need if need > 0 else 99.0
+
+    def months_of_food(self, hid: int) -> float:
+        """Food security: stored grain plus what its coin buys at the current price (households buy
+        any shortfall with coin each month, so cottars and the landless live on wages, not stores)."""
+        need = self.monthly_need(hid)
+        h = self.households[hid]
+        return (h.grain + h.coin / max(0.1, self.manor.price)) / need if need > 0 else 99.0
 
     def grievance_weight(self, h: Household, targets=("lord", "crown", "reeve", "church")) -> float:
         return sum(g["weight"] for g in h.grievances if g["target"] in targets)
@@ -229,9 +243,10 @@ PRE_PLAGUE_MIX = {"virgate": 8, "half": 12, "cottar": 14, "landless": 10}
 POST_PLAGUE_MIX = {"virgate": 9, "half": 11, "cottar": 9, "landless": 3}
 
 
-def generate(seed: int, start_year: int, mix: Optional[dict] = None) -> World:
+def generate(seed: int, start_year: int, mix: Optional[dict] = None, manor_name: str = names.MANOR_NAME,
+             lord_name: str = names.LORD_NAME) -> World:
     t0 = start_year * 12
-    manor = Manor(names.MANOR_NAME, names.LORD_NAME, seed, t0, t0)
+    manor = Manor(manor_name, lord_name, seed, t0, t0)
     if start_year >= 1351:
         manor.wage_cap = True
     w = World(manor)

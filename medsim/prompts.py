@@ -50,7 +50,7 @@ def peasant_prompt(w: World, h, opts) -> str:
     return f"""You are {hd.name}, aged {hd.age(w.t)}, head of a {h.tenure} household holding {HOLDING_DESC[h.holding]} in the manor of {w.manor.name}, England. It is {date_str(w.t)}.
 Temperament: {_temper(hd.boldness, hd.piety)}.
 Your household: {fam}.
-Stores: {h.grain:.0f} bushels of grain (about {w.months_of_food(h.id):.1f} months of food for your household) and {h.coin:.0f}d in coin.
+Stores: {h.grain:.0f} bushels of grain and {h.coin:.0f}d in coin; together about {w.months_of_food(h.id):.1f} months of food for your household at today's price (the grain alone, {w.months_of_grain(h.id):.1f} months).
 Debts: {'; '.join(debts) if debts else 'none'}.
 How you feel about your lot: {_feel(h.unrest)}.
 Grievances:
@@ -104,6 +104,15 @@ def lord_prompt(w: World, opts) -> str:
     own = [e for e in w.known_by(LORD, since=w.t - 24, types=("SET_RENT", "SET_SERVICES", "CONCESSION", "APPEAL_TO_CROWN"))]
     own_lines = "\n".join(f"- ({date_str(e['t'])}) {e['text']}" for e in own[-8:]) or "- none in the last two years"
     rep = "\n".join((m.reeve_report or {}).get("lines", ["No report yet."]))
+    peers = ""
+    if m.village is not None:  # one manor of a kingdom: what is said among the lords
+        moved = w.known_by(LORD, since=w.t - 12, types=("FLIGHT", "IMMIGRANT"))
+        out = sum(1 for e in moved if e["type"] == "FLIGHT")
+        inn = sum(1 for e in moved if e["type"] == "IMMIGRANT")
+        peers = ("Neighbouring manors, as reported among the lords (last month):\n"
+                 + ("\n".join(m.peer_lines) or "- no word yet")
+                 + f"\nIn the last twelve months {out} household{'s' if out != 1 else ''} fled your manor and "
+                 + f"{inn} household{'s' if inn != 1 else ''} came from elsewhere to settle on it.\n")
     tenants = len(act)
     pop = w.population()
     return f"""You are {m.lord_name}, lord of the manor of {m.name}, England. It is {date_str(w.t)}.
@@ -118,10 +127,10 @@ Pending petitions to the manor court:
 {pet}
 Matters known to you and your steward (last six months):
 {court_lines}
-{"The account of the village:" if w.manor.lord_info == "perfect" else "The reeve's last report:"}
+{peers}{"The account of the village:" if w.manor.lord_info == "perfect" else "The reeve's last report:"}
 {rep}
 
-Choose between 1 and 4 actions from this list (at most one rent level, one service level, one verdict per petition, one fine per offence). No other action is possible.
+Choose between 1 and 4 actions from this list (at most one rent level, one service level, one verdict per petition, one fine per offence). Rents and services stay as they are unless you choose to change them. No other action is possible.
 {_options_block(opts)}
 
 Answer with JSON only: {{"choices": ["<option id>", ...], "intent": "<one or two sentences in your own voice explaining your reasoning>"}}"""

@@ -418,7 +418,7 @@ justified. Exit criteria to be defined after Phase 4.
 |------|----------|
 | Baron as LLM agent | Phase 5 |
 | King as agent | Scripted Crown events |
-| Multiple villages | After one village is stable over 50+ years |
+| Multiple villages | Implemented in the PoC ahead of this order, at the user's request (`medsim/kingdom.py`): full manors coupled by weather, market, migration, news and a reactive Crown. Not yet evaluated with model agents |
 | Expensive-model tier | Only after an A/B test against the cheap model |
 | Marriage-making | Out of scope; merchet as a fee |
 | "New order forms" outcome | Removed for the English setting |

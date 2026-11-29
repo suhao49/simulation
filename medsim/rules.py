@@ -74,15 +74,24 @@ def apply_exogenous(w: World):
         elif kind == "tax_commission":
             _tax_commission(w)
         elif kind == "news":
-            r = stream(w.seed, w.t, "news")
-            first = [h.id for h in w.active_households() if r.random() < 0.3]
-            w.emit("NEWS", p["text"], knowers=first + [LORD], unrest_on_learn=p.get("unrest", 0))
-            for hid in first:
-                _bump(w.households[hid], p.get("unrest", 0))
-            if p.get("crisis"):
-                m.crisis_until = max(m.crisis_until, w.t + p["crisis"])
-            if p.get("force"):
-                m.crown_force_until = w.t + p["force"]
+            deliver_news(w, p["text"], p.get("unrest", 0), crisis=p.get("crisis", 0), force=p.get("force", 0))
+
+
+def deliver_news(w: World, text: str, unrest: float = 0.0, crisis: int = 0, force: int = 0, key: str = "news",
+                 data=None) -> int:
+    """News from outside the manor: known at once to the lord and about 30% of households, then spread
+    by gossip (each learner's unrest moves by `unrest`)."""
+    m = w.manor
+    r = stream(w.seed, w.t, key)
+    first = [h.id for h in w.active_households() if r.random() < 0.3]
+    eid = w.emit("NEWS", text, knowers=first + [LORD], unrest_on_learn=unrest, data=data)
+    for hid in first:
+        _bump(w.households[hid], unrest)
+    if crisis:
+        m.crisis_until = max(m.crisis_until, w.t + crisis)
+    if force:
+        m.crown_force_until = max(m.crown_force_until, w.t + force)
+    return eid
 
 
 def _poll_tax(w: World, rate: float, min_age: int):
@@ -370,9 +379,12 @@ def harvest(w: World):
     m = w.manor
     year = w.t // 12
     r = stream(w.seed, year, "harvest")
-    m.yield_ratio = max(1.6, r.gauss(4.0, 0.75))
-    expected = 4.0
-    m.price = round(7.0 * (expected / m.yield_ratio) ** 1.1 * (1.0 + 0.0), 2)
+    if m.forced_yield is not None:  # kingdom: weather shared across villages, price set by the region
+        m.yield_ratio, m.price = m.forced_yield, m.forced_price
+    else:
+        m.yield_ratio = max(1.6, r.gauss(4.0, 0.75))
+        expected = 4.0
+        m.price = round(7.0 * (expected / m.yield_ratio) ** 1.1 * (1.0 + 0.0), 2)
     total_tithe = 0.0
     for h in w.active_households():
         acres = ACRES[h.holding]
