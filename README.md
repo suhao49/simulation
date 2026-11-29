@@ -206,7 +206,7 @@ None changed anything, but it is a reason to use the CLI bridge with tools disab
 ### Observed problems
 
 Engine bugs found by this run. They are fixed in the commit after the run, so `runs/haiku` replays
-identically only at commit `7cf18a7`, where it was produced (verified):
+identically only at commit `520fa29`, where it was produced (verified):
 - Grievance text written in the second person ("the manor court rejected your petition") leaked into
   petition event text.
 - A failed muster with no leader was fined against an arbitrary participant household (the lowest id).
